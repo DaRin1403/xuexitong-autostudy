@@ -53,7 +53,7 @@
     aiEnabled: false,      // 启用 DeepSeek AI 答题(需填 key)
     aiKey: '',              // 个人 API Key:点面板 ⚙ 填写(platform.deepseek.com 创建,只存本机)
     aiUrl: 'https://api.deepseek.com/v1/chat/completions',
-    aiModel: 'deepseek-reasoner',
+    aiModel: 'deepseek-flash',
     useTiku: false,         // 免费题库站(已停止免费,默认关闭,纯 AI 答题)
     reportUrl: '',          // 状态上报地址(调试用,留空=关闭);如 http://127.0.0.1:8790/report
   };
@@ -84,6 +84,13 @@
       saveConfig(CONFIG);
       if (typeof GM_setValue !== 'undefined') GM_setValue(MIG, true);
       else localStorage.setItem(MIG, '1');
+    }
+  } catch (e) { /* ignore */ }
+  // 迁移已下线的旧版 DeepSeek 模型名 -> deepseek-flash
+  try {
+    if (/deepseek\.com/i.test(CONFIG.aiUrl) && /^(deepseek-reasoner|deepseek-chat)$/i.test(String(CONFIG.aiModel || '').trim())) {
+      CONFIG.aiModel = 'deepseek-flash';
+      saveConfig(CONFIG);
     }
   } catch (e) { /* ignore */ }
   if (CONFIG.speed > 2) { CONFIG.speed = 2; }  // 倍速上限 2x
@@ -127,6 +134,11 @@
   /* ==================== 工具函数 ==================== */
   const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
   const randomSleep = (min, max) => sleep(Math.floor(Math.random() * (max - min + 1)) + min);
+  const escapeHtml = (str) => String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 
   function waitElementLoaded(win, selector, timeoutMs = 60000) {
     return new Promise((resolve, reject) => {
@@ -193,6 +205,13 @@
     if (btn) btn.textContent = (text === '工作中' && !PAUSED) ? '⏸' : '▶';
   }
 
+  function renderLogs() {
+    const logsEl = document.getElementById('cxLogs');
+    if (!logsEl) return;
+    logsEl.innerHTML = logLines.map((l) => `<div class="${l.level}">${escapeHtml(l.line)}</div>`).join('');
+    logsEl.scrollTop = logsEl.scrollHeight;
+  }
+
   function log(msg, level = 'info') {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     const line = `[${time}] ${msg}`;
@@ -201,11 +220,7 @@
     if (logPanel) {
       logLines.push({ line, level });
       if (logLines.length > 60) logLines.shift();
-      const logsEl = document.getElementById('cxLogs');
-      if (logsEl) {
-        logsEl.innerHTML = logLines.map((l) => `<div class="${l.level}">${l.line}</div>`).join('');
-        logsEl.scrollTop = logsEl.scrollHeight;
-      }
+      renderLogs();
     }
     scheduleReport();
   }
@@ -249,7 +264,7 @@
         TiMu: document.querySelectorAll('.TiMu').length,
         questionLi: document.querySelectorAll('.questionLi').length,
         fontEnc: document.querySelectorAll('.font-cxsecret').length,
-        checked: document.querySelectorAll('input[type=radio]:checked, input[type=checkbox]:checked').length
+        checked: document.querySelectorAll('input[type=radio]:checked, input[type=checkbox]:checked, .check_answer').length
       },
       logs: logLines.slice(-25).map((l) => l.line),
       diag: (function () {
@@ -280,7 +295,7 @@
             hasUE: !!ue,
             ueInstants: keys,
             ueContentLen: ueLen,
-            optionInputs: li.querySelectorAll('input[type=radio], input[type=checkbox]').length
+            optionInputs: li.querySelectorAll('input[type=radio], input[type=checkbox], .answerBg').length
           };
         } catch (e) { return { error: String(e && e.message) }; }
       })()
@@ -388,13 +403,12 @@
       document.addEventListener('mouseup', onUp);
     });
     // 首次启动引导(显示在日志区顶部,滚动可见)
-    if (logLines.length === 0) {
-      logLines.push({ line: '💡 打开课程章节页即自动开始挂机(无需任何操作)', level: 'info' });
-      logLines.push({ line: '⚙ 设置(每项都有说明) | 「开始/停止」控制挂机 | ▼ 展开收起日志', level: 'info' });
-      logLines.push({ line: '🤖 自动做题:请点 ⚙ → 勾选 AI 答题并填写 DeepSeek API Key', level: 'warn' });
+    if (logLines.length === 1) {
+      logLines.unshift({ line: '🤖 自动做题:请点 ⚙ → 勾选 AI 答题并填写 DeepSeek API Key', level: 'warn' });
+      logLines.unshift({ line: '⚙ 设置(每项都有说明) | 「开始/停止」控制挂机 | ▼ 展开收起日志', level: 'info' });
+      logLines.unshift({ line: '💡 打开课程章节页即自动开始挂机(无需任何操作)', level: 'info' });
+      renderLogs();
     }
-    const initLogs = document.getElementById('cxLogs');
-    if (initLogs) initLogs.innerHTML = logLines.map((l) => `<div class="${l.level}">${l.line}</div>`).join('');
   }
 
   let PAUSED = false;
@@ -415,13 +429,14 @@
         '<div class="hint">默认 2x(最快);1 = 原速最安全,2x 被检测风险最高,自行权衡</div></div>' +
       '<div class="field"><div class="label">🤖 AI 答题(DeepSeek)</div>' +
         '<input id="cfgAI" type="checkbox" ' + (CONFIG.aiEnabled ? 'checked' : '') + '>' +
-        '<div class="hint">开启后,题库查不到的题目交给大模型自动作答(单选/判断接近 100%)。需在下方填写 API Key</div></div>' +
+        '<div class="hint">开启后,题库查不到的题目交给大模型自动作答(DeepSeek 默认固定 low 思考模式,防截断、高准确率)。需在下方填写 API Key</div></div>' +
       '<div class="field"><div class="label">🔑 AI Key</div>' +
-        '<input id="cfgAIKey" type="password" placeholder="sk-..." value="' + CONFIG.aiKey + '">' +
+        '<input id="cfgAIKey" type="password" placeholder="sk-..." value="' + escapeHtml(CONFIG.aiKey) + '">' +
         '<div class="hint">到所选平台的官网注册并创建 API Key(sk- 开头)。只保存在你本机浏览器,不会上传;各平台注册地址见仓库 docs/get-api-key.md</div></div>' +
       '<div class="field"><div class="label">🏢 AI 平台</div>' +
         '<select id="cfgProvider">' +
-        '<option value="deepseek">DeepSeek(推荐)</option>' +
+        '<option value="deepseek">DeepSeek Flash (deepseek-flash, 推荐)</option>' +
+        '<option value="deepseek_pro">DeepSeek Pro (deepseek-v4-pro)</option>' +
         '<option value="siliconflow">硅基流动(注册送额度)</option>' +
         '<option value="minimax">MiniMax</option>' +
         '<option value="zhipu">智谱 AI</option>' +
@@ -432,12 +447,15 @@
         '</select>' +
         '<div class="hint">选好平台后,下面的模型名和接口地址会自动填好,你只需填 Key。选"其他/自定义"时手动填下面两格</div></div>' +
       '<div class="field"><div class="label">🧠 AI 模型</div>' +
-        '<input id="cfgAIModel" type="text" list="cxModelList" value="' + CONFIG.aiModel + '">' +
-        '<datalist id="cxModelList"></datalist>' +
+        '<input id="cfgAIModel" type="text" list="cxModelList" value="' + escapeHtml(CONFIG.aiModel) + '">' +
+        '<datalist id="cxModelList">' +
+        '<option value="deepseek-flash"></option>' +
+        '<option value="deepseek-v4-pro"></option>' +
+        '</datalist>' +
         '<button id="cfgFetchModels" type="button" style="margin-top:6px">📋 自动获取模型列表</button>' +
         '<div class="hint">先填好上方 Key 和接口地址,再点按钮:自动拉取该平台的可用模型,点输入框即可选择,无需手动抄模型名。拉取失败就手动填(各平台模型名见仓库 docs/get-api-key.md)</div></div>' +
       '<div class="field"><div class="label">🌐 AI 接口地址</div>' +
-        '<input id="cfgAIUrl" type="text" value="' + CONFIG.aiUrl + '">' +
+        '<input id="cfgAIUrl" type="text" value="' + escapeHtml(CONFIG.aiUrl) + '">' +
         '<div class="hint">OpenAI 兼容接口地址(以 /chat/completions 结尾)。默认 DeepSeek;MiniMax、智谱、硅基流动等平台的地址见仓库 docs/get-api-key.md</div></div>' +
       '<div class="field"><div class="label">🎭 故意答错率(%)</div>' +
         '<input id="cfgErrRate" type="number" step="1" min="0" max="20" value="' + Math.round(CONFIG.deliberateErrorRate * 100) + '">' +
@@ -452,35 +470,17 @@
         '<input id="cfgJump" type="checkbox" ' + (CONFIG.autoJump ? 'checked' : '') + '>' +
         '<div class="hint">本章任务点全部完成后,自动进入下一章继续刷</div></div>' +
       '<div class="field"><div class="label">📡 状态上报地址(调试用)</div>' +
-        '<input id="cfgReport" type="text" placeholder="http://127.0.0.1:8790/report" value="' + CONFIG.reportUrl + '">' +
+        '<input id="cfgReport" type="text" placeholder="http://127.0.0.1:8790/report" value="' + escapeHtml(CONFIG.reportUrl) + '">' +
         '<div class="hint">留空 = 关闭。填入本机监听地址后,脚本会把当前页面状态(视频进度/任务点/题目容器/最近日志)定时推过去,方便本机程序或 AI 直接读真实状态。只发往你自己填的地址,不经过任何第三方服务器</div></div>' +
       '<div class="field"><div class="label">📋 导出已收集题目</div>' +
         '<button id="cfgExport" type="button">复制题目数据</button>' +
         '<div class="hint">把做过的所有题目(题干+选项+答案)复制到剪贴板,可发给 AI 整理成考前手册;也可以拿去做题库备份</div></div>' +
       '<div class="btns"><button id="cfgClose">关闭</button><button id="cfgSave">保存</button></div>';
     document.body.appendChild(panel);
-    document.getElementById('cfgSave').addEventListener('click', () => {
-      CONFIG.speed = parseFloat(document.getElementById('cfgSpeed').value) || 1;
-      if (CONFIG.speed < 1) CONFIG.speed = 1;
-      if (CONFIG.speed > 2) CONFIG.speed = 2;
-      CONFIG.aiEnabled = document.getElementById('cfgAI').checked;
-      CONFIG.aiKey = document.getElementById('cfgAIKey').value.trim();
-      CONFIG.aiModel = document.getElementById('cfgAIModel').value.trim() || 'deepseek-reasoner';
-      CONFIG.aiUrl = document.getElementById('cfgAIUrl').value.trim() || 'https://api.deepseek.com/v1/chat/completions';
-      CONFIG.deliberateErrorRate = (parseFloat(document.getElementById('cfgErrRate').value) || 0) / 100;
-      CONFIG.dailyLimitMinutes = parseFloat(document.getElementById('cfgDaily').value) || 0;
-      CONFIG.autoSubmit = document.getElementById('cfgSubmit').checked;
-      CONFIG.autoJump = document.getElementById('cfgJump').checked;
-      CONFIG.reportUrl = document.getElementById('cfgReport').value.trim();
-      saveConfig(CONFIG);
-      log('配置已保存(倍速 ' + CONFIG.speed + 'x, AI ' + (CONFIG.aiEnabled ? '开' : '关') + ')', 'ok');
-      panel.remove();
-    });
-    document.getElementById('cfgClose').addEventListener('click', () => panel.remove());
-    document.getElementById('cfgExport').addEventListener('click', exportQuestions);
     // 平台预设:选平台自动填接口地址和默认模型
     const PROVIDERS = {
-      deepseek: { url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-reasoner' },
+      deepseek: { url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-flash' },
+      deepseek_pro: { url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-v4-pro' },
       siliconflow: { url: 'https://api.siliconflow.cn/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V3' },
       minimax: { url: 'https://api.minimaxi.com/v1/chat/completions', model: 'MiniMax-Text-01' },
       zhipu: { url: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', model: 'glm-4-plus' },
@@ -489,7 +489,33 @@
       openai: { url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini' },
       custom: { url: '', model: '' }
     };
-    document.getElementById('cfgProvider').addEventListener('change', (e) => {
+    const providerSel = document.getElementById('cfgProvider');
+    if (/deepseek\.com/i.test(CONFIG.aiUrl)) {
+      providerSel.value = /pro/i.test(CONFIG.aiModel) ? 'deepseek_pro' : 'deepseek';
+    } else {
+      const matched = Object.keys(PROVIDERS).find((k) => PROVIDERS[k].url && CONFIG.aiUrl === PROVIDERS[k].url);
+      providerSel.value = matched || 'custom';
+    }
+    document.getElementById('cfgSave').addEventListener('click', () => {
+      CONFIG.speed = parseFloat(document.getElementById('cfgSpeed').value) || 1;
+      if (CONFIG.speed < 1) CONFIG.speed = 1;
+      if (CONFIG.speed > 2) CONFIG.speed = 2;
+      CONFIG.aiEnabled = document.getElementById('cfgAI').checked;
+      CONFIG.aiKey = document.getElementById('cfgAIKey').value.trim();
+      CONFIG.aiModel = document.getElementById('cfgAIModel').value.trim() || 'deepseek-flash';
+      CONFIG.aiUrl = document.getElementById('cfgAIUrl').value.trim() || 'https://api.deepseek.com/v1/chat/completions';
+      CONFIG.deliberateErrorRate = (parseFloat(document.getElementById('cfgErrRate').value) || 0) / 100;
+      CONFIG.dailyLimitMinutes = parseFloat(document.getElementById('cfgDaily').value) || 0;
+      CONFIG.autoSubmit = document.getElementById('cfgSubmit').checked;
+      CONFIG.autoJump = document.getElementById('cfgJump').checked;
+      CONFIG.reportUrl = document.getElementById('cfgReport').value.trim();
+      saveConfig(CONFIG);
+      log('配置已保存(倍速 ' + CONFIG.speed + 'x, AI ' + (CONFIG.aiEnabled ? '开' : '关') + ', 模型 ' + CONFIG.aiModel + ')', 'ok');
+      panel.remove();
+    });
+    document.getElementById('cfgClose').addEventListener('click', () => panel.remove());
+    document.getElementById('cfgExport').addEventListener('click', exportQuestions);
+    providerSel.addEventListener('change', (e) => {
       const p = PROVIDERS[e.target.value] || PROVIDERS.custom;
       document.getElementById('cfgAIUrl').value = p.url;
       document.getElementById('cfgAIModel').value = p.model;
@@ -510,7 +536,7 @@
         const list = (obj.data || []).map((m) => m.id).filter(Boolean);
         if (list.length) {
           const dl = document.getElementById('cxModelList');
-          dl.innerHTML = list.map((id) => '<option value="' + String(id).replace(/"/g, '') + '"></option>').join('');
+          dl.innerHTML = list.map((id) => '<option value="' + escapeHtml(String(id)) + '"></option>').join('');
           log('✅ 已拉取 ' + list.length + ' 个模型:点输入框右侧箭头选择', 'ok');
         } else {
           log('该平台未返回模型列表,请手动填写', 'warn');
@@ -587,15 +613,24 @@
         return;
       }
       const prompt = buildAIPrompt(q);
-      const data = JSON.stringify({
+      const isDeepSeek = /deepseek\.com/i.test(CONFIG.aiUrl) || /^deepseek-/i.test(CONFIG.aiModel);
+      const isEssay = !['0', '1', '2', '3'].includes(String(q.type));
+      const payload = {
         model: CONFIG.aiModel,
         messages: [
-          { role: 'system', content: '你是答题助手。回复的第一个字符必须是最终答案,严禁输出思考过程、解释、重复题目或任何多余内容。' },
+          { role: 'system', content: '你是精准的答题助手。只输出最终答案本身，不要任何解释、推理过程或多余标点。' },
           { role: 'user', content: prompt }
-        ],
-        temperature: 0.1,
-        max_tokens: 300
-      });
+        ]
+      };
+      if (isDeepSeek) {
+        // DeepSeek V4.1 / V4 Pro 固定 low 强度思考，放宽 max_tokens 防止截断正文
+        payload.thinking = { type: 'enabled' };
+        payload.reasoning_effort = 'low';
+        payload.max_tokens = 4096;
+      } else {
+        payload.temperature = 0.1;
+        payload.max_tokens = isEssay ? 2048 : 512;
+      }
       const done = (answer, errLog) => {
         if (errLog) {
           aiFailCount++;
@@ -616,9 +651,9 @@
       GM_xmlhttpRequest({
         method: 'POST',
         url: CONFIG.aiUrl,
-        data,
+        data: JSON.stringify(payload),
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + CONFIG.aiKey },
-        timeout: 30000,
+        timeout: 60000,
         onload: (res) => {
           try {
             if (res.status !== 200) {
@@ -626,11 +661,11 @@
               return;
             }
             const obj = JSON.parse(res.responseText);
-            let content = ((obj.choices && obj.choices[0] && obj.choices[0].message && obj.choices[0].message.content) || '').trim();
-            // 推理模型(deepseek-reasoner)有时把结论放在 reasoning_content、content 留空——取推理末尾作答案
-            if (!content) {
-              const rc = ((obj.choices && obj.choices[0] && obj.choices[0].message && obj.choices[0].message.reasoning_content) || '').trim();
-              content = rc.slice(-300);
+            const msg = (obj.choices && obj.choices[0] && obj.choices[0].message) || {};
+            let content = String(msg.content || '').trim();
+            // 极端情况正文为空时兜底读取 reasoning_content 末尾
+            if (!content && msg.reasoning_content) {
+              content = String(msg.reasoning_content).trim().slice(-300);
             }
             if (!content) { done([], '返回内容为空'); return; }
             done(parseAIAnswer(q.type, content));
@@ -639,31 +674,77 @@
           }
         },
         onerror: () => { done([], '网络错误'); },
-        ontimeout: () => { done([], '超时(30s)'); }
+        ontimeout: () => { done([], '超时(60s)'); }
       });
     });
   }
 
   function buildAIPrompt(q) {
-    const opts = (q.options || []).map((o, i) => `${String.fromCharCode(65 + i)}.${o}`).join(' ');
-    const base = '你是一位专业的学习辅导老师,知识面广。规则:你的回复必须以最终答案开头(第一个字符就是答案),只输出答案本身,不要任何解释、思考或多余文字。';
+    const opts = (q.options || []).map((o, i) => `${String.fromCharCode(65 + i)}.${o}`).join('\n');
+    const base = '你是一位专业的学习辅导老师,知识面广。规则:只输出最终答案本身,不要任何解释、思考或多余文字。';
     switch (String(q.type)) {
-      case '3': return `${base}\n判断题。题目:${q.question}\n只输出"正确"或"错误"。`;
-      case '1': return `${base}\n多选题。题目:${q.question}\n选项:${opts}\n只输出所有正确选项的字母组合(如 ABD)。`;
-      case '2': return `${base}\n填空题。题目:${q.question}\n直接输出答案,多个空用 | 分隔。`;
-      case '0': return `${base}\n单选题。题目:${q.question}\n选项:${opts}\n只输出正确选项的字母(如 C)。`;
-      default: return `${base}\n简答题。题目:${q.question}\n输出完整答案:若题目要求字数(例如"不少于800字""800字以上"),必须写够该字数;直接给正文,不要"以下是""简答如下"之类的开场白,也不要写提纲。`;
+      case '3': return `${base}\n判断题。\n题目:${q.question}\n只输出"正确"或"错误"。`;
+      case '1': return `${base}\n多选题。\n题目:${q.question}\n选项:\n${opts}\n只输出所有正确选项的连续大写字母组合(如 ABD)。`;
+      case '2': return `${base}\n填空题。\n题目:${q.question}\n直接输出答案,多个空用 | 分隔。`;
+      case '0': return `${base}\n单选题。\n题目:${q.question}\n选项:\n${opts}\n只输出唯一正确选项的大写字母(如 C)。`;
+      default: return `${base}\n简答题。\n题目:${q.question}\n输出完整答案:若题目要求字数(例如"不少于800字""800字以上"),必须写够该字数;直接给正文,不要"以下是""简答如下"之类的开场白,也不要写提纲。`;
     }
   }
 
   function parseAIAnswer(type, content) {
-    content = String(content).trim();
+    // 清除部分中转站内联在正文里的 <think>...</think>
+    content = String(content || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .trim();
+
     switch (String(type)) {
-      case '3': return [/正确|对|√|true|是/i.test(content) ? '正确' : '错误'];
-      case '1': { const m = content.match(/[A-Ha-h]{1,8}/); return m ? m[0].toUpperCase().split('') : [content]; }
-      case '0': { const m = content.match(/[A-Ha-h]/); return m ? [m[0].toUpperCase()] : [content]; }
-      case '2': return content.split('|').map((s) => s.trim()).filter(Boolean);
-      default: return [content];
+      case '3': {
+        const tail = content.slice(-80);
+        const hasFalse = /(不正确|不对|不是|错误|错|×|✕|✗|\bfalse\b|否)/i.test(tail);
+        const hasTrue = /(?<![不非没未])(正确|对|√|✓|\btrue\b|(?<![不非])是)/i.test(tail);
+        if (hasFalse && !hasTrue) return ['错误'];
+        if (hasTrue && !hasFalse) return ['正确'];
+        const lowTail = tail.toLowerCase();
+        const lastTrue = Math.max(tail.lastIndexOf('正确'), tail.lastIndexOf('对'), tail.lastIndexOf('√'), tail.lastIndexOf('✓'), lowTail.lastIndexOf('true'));
+        const lastFalse = Math.max(tail.lastIndexOf('错误'), tail.lastIndexOf('不正确'), tail.lastIndexOf('不对'), tail.lastIndexOf('错'), tail.lastIndexOf('×'), lowTail.lastIndexOf('false'));
+        return lastFalse > lastTrue ? ['错误'] : ['正确'];
+      }
+      case '1': {
+        const ansLine = content.match(/(?:答案|应选|选择|选)[:：\s]*([A-Ha-h][A-Ha-h、,，\s]*)/);
+        const src = (ansLine ? ansLine[1] : content).trim();
+        // 1) 优先匹配连续大写字母组合(如 ABD)
+        const compact = src.match(/(?<![A-Za-z])[A-H]{2,8}(?![A-Za-z])/g);
+        if (compact && compact.length) {
+          return [...new Set(compact[compact.length - 1].split(''))];
+        }
+        // 2) 匹配分隔开的选项字母(如 A、B、D 或 A, B, D)
+        const singles = src.match(/(?<![A-Za-z])[A-H](?![A-Za-z])/g);
+        if (singles && singles.length) {
+          return [...new Set(singles)];
+        }
+        // 3) 短小写兜底(如 abd)
+        if (src.length <= 12) {
+          const low = src.match(/[a-h]/gi);
+          if (low && low.length) return [...new Set(low.map((c) => c.toUpperCase()))];
+        }
+        return [content];
+      }
+      case '0': {
+        const ansLine = content.match(/(?:答案|应选|选择|选)[:：\s]*([A-Ha-h])(?![A-Za-z])/);
+        if (ansLine) return [ansLine[1].toUpperCase()];
+        // 取最后出现的独立大写字母,避免抓到推理中先排除的选项
+        const uppers = content.match(/(?<![A-Za-z])[A-H](?![A-Za-z])/g);
+        if (uppers && uppers.length) return [uppers[uppers.length - 1]];
+        if (content.length <= 10) {
+          const low = content.match(/[a-h]/i);
+          if (low) return [low[0].toUpperCase()];
+        }
+        return [content];
+      }
+      case '2':
+        return content.split('|').map((s) => s.trim()).filter(Boolean);
+      default:
+        return [content];
     }
   }
 
@@ -700,19 +781,37 @@
   }
 
   /* ==================== 题目提取 ==================== */
+  function inferQuestionType(rawTitle, options, rawType) {
+    if (rawType != null && String(rawType).trim() !== '') return String(rawType).trim();
+    const title = String(rawTitle || '');
+    if (/【?判断题】?/.test(title)) return '3';
+    if (/【?多选题】?/.test(title)) return '1';
+    if (/【?填空题】?/.test(title)) return '2';
+    if (/【?(简答题|论述题|计算题|名词解释)】?/.test(title)) return '4';
+    const norm = (t) => String(t).replace(/^[A-Ha-h][、.．:)\s]+/, '').trim();
+    if (options && options.length === 2 &&
+        /^(正确|对|√|✓|错误|错|×|✕|✗)$/.test(norm(options[0])) &&
+        /^(正确|对|√|✓|错误|错|×|✕|✗)$/.test(norm(options[1]))) {
+      return '3';
+    }
+    return '0';
+  }
+
   // 章节测验(.TiMu 容器)
   function extractQuizQuestion(el) {
     try {
       const label = el.querySelector('.clearfix .fontLabel');
       const titleEl = label || el.querySelector('.Zy_TItle');
-      const text = cl(clean(titleEl ? titleEl.innerHTML : ''));
+      const rawTitle = clean(titleEl ? titleEl.innerHTML : '');
+      const text = cl(rawTitle);
       if (!text) return null;
       const typeInput = el.querySelector('input[name^=answertype]');
-      const type = typeInput ? typeInput.value : '0';
-      // 选项:多种结构兜底(学习通不同版本选项 DOM 不同)
+      // 选项:按层级分别提取,避免父子节点重复
       let options = Array.from(el.querySelectorAll('ul li .after')).map((o) => clean(o.innerHTML)).filter(Boolean);
+      if (!options.length) options = Array.from(el.querySelectorAll('.answerBg .answer_p')).map((o) => clean(o.innerHTML)).filter(Boolean);
+      if (!options.length) options = Array.from(el.querySelectorAll('.answerBg')).map((o) => clean(o.innerHTML)).filter(Boolean);
       if (!options.length) options = Array.from(el.querySelectorAll('ul li')).map((o) => clean(o.innerHTML)).filter(Boolean);
-      if (!options.length) options = Array.from(el.querySelectorAll('.answerBg, .num_option, .after')).map((o) => clean(o.innerHTML)).filter(Boolean);
+      const type = inferQuestionType(rawTitle, options, typeInput ? typeInput.value : '');
       return { question: text, options, type };
     } catch (e) { return null; }
   }
@@ -720,13 +819,15 @@
   function extractWorkQuestion(el) {
     try {
       const mark = el.querySelector('.mark_name');
-      let html = mark ? mark.innerHTML : '';
-      const idx = html.indexOf('</span>');
-      const text = cl(clean(idx >= 0 ? html.substring(idx + 7) : html));
+      const rawHtml = mark ? mark.innerHTML : '';
+      const rawTitle = clean(rawHtml);
+      const idx = rawHtml.indexOf('</span>');
+      const text = cl(clean(idx >= 0 ? rawHtml.substring(idx + 7) : rawHtml));
       if (!text) return null;
       const typeInput = el.querySelector('input[name^=answertype]');
-      const type = typeInput ? typeInput.value : '0';
-      const options = Array.from(el.querySelectorAll('.answer_p')).map((o) => clean(o.innerHTML));
+      let options = Array.from(el.querySelectorAll('.answer_p')).map((o) => clean(o.innerHTML)).filter(Boolean);
+      if (!options.length) options = Array.from(el.querySelectorAll('.answerBg')).map((o) => clean(o.innerHTML)).filter(Boolean);
+      const type = inferQuestionType(rawTitle, options, typeInput ? typeInput.value : '');
       return { question: text, options, type };
     } catch (e) { return null; }
   }
@@ -753,11 +854,45 @@
     return idx;
   }
 
-  // 清空当前已勾选的选项(重做时避免旧答案残留叠加)
-  function clearCurrent(el) {
-    el.querySelectorAll('input[type=radio], input[type=checkbox]').forEach((inp) => {
-      if (inp.checked) { try { inp.click(); } catch (e) { /* ignore */ } }
+  function isOptionChecked(node) {
+    if (!node) return false;
+    if (node.classList && (node.classList.contains('check_answer') || node.classList.contains('check_answer_dx'))) return true;
+    const inp = (node.tagName === 'INPUT') ? node : node.querySelector('input[type=radio], input[type=checkbox]');
+    if (inp && inp.checked) return true;
+    if (node.querySelector && node.querySelector('.check_answer, .check_answer_dx')) return true;
+    return false;
+  }
+
+  // 安全选中单个选项(避免 input.click 与父容器 click 连续触发导致多选取消)
+  function ensureOptionClicked(node) {
+    if (!node) return false;
+    if (isOptionChecked(node)) return true;
+    const inp = (node.tagName === 'INPUT') ? node : node.querySelector('input[type=radio], input[type=checkbox]');
+    if (inp) {
+      try { inp.click(); } catch (e) { /* ignore */ }
+      if (isOptionChecked(node)) return true;
+    }
+    const inner = node.querySelector && node.querySelector('.num_option, .num_option_dx, label');
+    if (inner) {
+      try { inner.click(); } catch (e) { /* ignore */ }
+      if (isOptionChecked(node)) return true;
+    }
+    try { node.click(); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  // 清空当前已勾选的多选项(重做时避免旧答案残留叠加)
+  function clearCurrent(el, isMulti) {
+    el.querySelectorAll('input[type=checkbox]:checked').forEach((inp) => {
+      try { inp.click(); } catch (e) { /* ignore */ }
     });
+    if (isMulti) {
+      el.querySelectorAll('.answerBg').forEach((opt) => {
+        if (isOptionChecked(opt)) {
+          try { opt.click(); } catch (e) { /* ignore */ }
+        }
+      });
+    }
   }
 
   function setQuizAnswer(answerArr, q, el, win) {
@@ -765,10 +900,11 @@
     switch (String(q.type)) {
       case '0':
       case '1': {
+        const isMulti = String(q.type) === '1';
         let idx = matchAnswer(answerArr, q.options);
         if (!idx.length) return false;
         // 拟人:单选题按配置概率故意点错(多选不故意错)
-        if (String(q.type) === '0' && CONFIG.deliberateErrorRate > 0 && Math.random() < CONFIG.deliberateErrorRate && q.options && q.options.length > 1) {
+        if (!isMulti && CONFIG.deliberateErrorRate > 0 && Math.random() < CONFIG.deliberateErrorRate && q.options && q.options.length > 1) {
           const wrongIdx = [];
           for (let i = 0; i < q.options.length; i++) if (!idx.includes(i)) wrongIdx.push(i);
           if (wrongIdx.length) {
@@ -776,51 +912,85 @@
             log('🎭 拟人模式:本题故意答错(配置概率)', 'info');
           }
         }
-        clearCurrent(el);
+        clearCurrent(el, isMulti);
+        // 1) 新版学习通(.answerBg 选项行,不与子元素混选以免索引错位)
+        const modernOpts = $$('.answerBg');
+        if (modernOpts.length) {
+          let clicked = 0;
+          idx.forEach((i) => { if (modernOpts[i] && ensureOptionClicked(modernOpts[i])) clicked++; });
+          if (clicked > 0) return true;
+        }
+        // 2) 老版学习通(ul li)
         const lis = $$('ul li');
         if (lis.length) {
-          lis.forEach((li, i) => {
-            if (idx.includes(i)) {
-              const input = li.querySelector('input[type=radio], input[type=checkbox]');
-              try { if (input) input.click(); } catch (e) { /* ignore */ }
-              try { li.click(); } catch (e) { /* ignore */ }
-            }
-          });
-          return true;
+          let clicked = 0;
+          idx.forEach((i) => { if (lis[i] && ensureOptionClicked(lis[i])) clicked++; });
+          if (clicked > 0) return true;
         }
-        // 兜底1:直接点第 idx 个选项控件
+        // 3) 兜底1:直接点第 idx 个选项控件
         const inputs = $$('input[type=radio], input[type=checkbox]');
         if (inputs.length) {
-          idx.forEach((i) => { const inp = inputs[i]; if (inp) { try { inp.click(); } catch (e) { /* ignore */ } } });
-          return true;
+          let clicked = 0;
+          idx.forEach((i) => { if (inputs[i] && ensureOptionClicked(inputs[i])) clicked++; });
+          if (clicked > 0) return true;
         }
-        // 兜底2:点第 idx 个常见选项容器
-        const optEls = $$('.answerBg, .num_option, .after, .ans-opt');
+        // 4) 兜底2:单层选项容器
+        const optEls = $$('.num_option, .num_option_dx, .after, .ans-opt');
         if (optEls.length) {
-          idx.forEach((i) => { const o = optEls[i]; if (o) { try { o.click(); } catch (e) { /* ignore */ } } });
-          return true;
+          let clicked = 0;
+          idx.forEach((i) => { if (optEls[i] && ensureOptionClicked(optEls[i])) clicked++; });
+          if (clicked > 0) return true;
         }
         return false;
       }
       case '3': {
-        const ans = String(answerArr[0] || '');
-        const isTrue = /(^|[,|#])(True|true|正确|对|√|T|是)([,|#]|$)/.test(ans);
-        const isFalse = /(^|[,|#])(False|false|错误|错|×|F|否)([,|#]|$)/.test(ans);
+        const ans = String(answerArr[0] || '').trim();
+        const isFalse = /(不正确|不对|不是|错误|错|×|✕|✗|\bfalse\b|\bF\b|否)/i.test(ans);
+        const isTrue = !isFalse && /(正确|对|√|✓|\btrue\b|\bT\b|是)/i.test(ans);
         if (!isTrue && !isFalse) return false;
-        let wantTrue = isTrue, wantFalse = isFalse;
+        let wantTrue = isTrue;
         if (CONFIG.deliberateErrorRate > 0 && Math.random() < CONFIG.deliberateErrorRate) {
-          wantTrue = isFalse; wantFalse = isTrue;
+          wantTrue = !wantTrue;
           log('🎭 拟人模式:本题故意答错(配置概率)', 'info');
         }
-        clearCurrent(el);
-        $$('ul li').forEach((li) => {
-          const input = li.querySelector('input');
-          const val = input ? String(input.value) : '';
-          if ((wantTrue && val === 'true') || (wantFalse && val === 'false')) {
-            try { li.click(); } catch (e) { /* ignore */ }
-          }
-        });
-        return true;
+        const isTargetOption = (node) => {
+          const inp = node.querySelector && node.querySelector('input');
+          const dataNode = (node.getAttribute && (node.getAttribute('data') === 'true' || node.getAttribute('data') === 'false'))
+            ? node
+            : (node.querySelector && node.querySelector('[data="true"], [data="false"]'));
+          const rawVal = String(
+            (inp && inp.value) ||
+            (dataNode && dataNode.getAttribute('data')) ||
+            (node.getAttribute && node.getAttribute('data-value')) ||
+            ''
+          ).toLowerCase();
+          if (rawVal === 'true' || rawVal === '1') return wantTrue;
+          if (rawVal === 'false' || rawVal === '0') return !wantTrue;
+          const txt = clean(node.textContent || '')
+            .replace(/^[A-Ha-h][、.．:)\s]+/, '')
+            .trim();
+          const optTrue = /^(正确|对|√|✓|true|是)$/i.test(txt);
+          const optFalse = /^(错误|错|×|✕|✗|false|否)$/i.test(txt);
+          return (wantTrue && optTrue) || (!wantTrue && optFalse);
+        };
+        // 1) 新版学习通(mooc2 / .questionLi / 新版测验): .answerBg / .stem_answer
+        const modernOpts = $$('.answerBg, .stem_answer > div, .stem_answer li');
+        for (const opt of modernOpts) {
+          if (!isTargetOption(opt)) continue;
+          return ensureOptionClicked(opt);
+        }
+        // 2) 老版学习通(.TiMu 内的 ul li)
+        const lis = $$('ul li');
+        for (const li of lis) {
+          if (!isTargetOption(li)) continue;
+          return ensureOptionClicked(li);
+        }
+        // 3) 兜底:直接找带 value/data 的真假节点
+        const fb = el.querySelector(wantTrue
+          ? 'input[value="true"], [data="true"]'
+          : 'input[value="false"], [data="false"]');
+        if (fb) return ensureOptionClicked(fb);
+        return false;
       }
       case '2':
       case '4':
@@ -1130,13 +1300,14 @@
   // 启发式提取:判断题(对/错双选项)与单选
   function extractHeuristicQuestion(el) {
     try {
-      const optNodes = Array.from(el.querySelectorAll('li'));
+      let optNodes = Array.from(el.querySelectorAll('li'));
+      if (!optNodes.length) optNodes = Array.from(el.querySelectorAll('label, .answerBg, .option'));
       const opts = optNodes.map((li) => clean(li.textContent))
         .filter((t) => t && t.length < 80 && !/(提交|继续学习|回看|确定|下一题|上一题|提交中)/.test(t));
       let type = '0';
       // 判断题:两个选项,去掉"A、"这类前缀后是 对/错
       const norm = (t) => String(t).replace(/^[A-Ha-h][、.．:)\s]+/, '').trim();
-      if (opts.length === 2 && /^(正确|对|√|错误|错|×)$/.test(norm(opts[0])) && /^(正确|对|√|错误|错|×)$/.test(norm(opts[1]))) type = '3';
+      if (opts.length === 2 && /^(正确|对|√|✓|错误|错|×|✕|✗)$/.test(norm(opts[0])) && /^(正确|对|√|✓|错误|错|×|✕|✗)$/.test(norm(opts[1]))) type = '3';
       let text = String(el.textContent || '');
       for (const o of opts) text = text.split(o).join('');
       text = cl(clean(text)).replace(/[（(]\s*[)）]\s*$/, '').slice(0, 300);
@@ -1145,31 +1316,32 @@
     } catch (e) { return null; }
   }
 
-  // 启发式作答:判断题按语义点击,选择题按索引点击
+  // 启发式作答:判断题按语义点击(命中首个节点即退出防嵌套连点),选择题按索引点击
   function setHeuristicAnswer(answerArr, q, el) {
     try {
       if (String(q.type) === '3') {
-        const ans = String(answerArr[0] || '');
-        let wantTrue = /正确|对|√|True|true|T|是/.test(ans);
-        let wantFalse = /错误|错|×|False|false|F|否/.test(ans);
-        if (!wantTrue && !wantFalse) return false;
+        const ans = String(answerArr[0] || '').trim();
+        const isFalse = /(不正确|不对|不是|错误|错|×|✕|✗|\bfalse\b|\bF\b|否)/i.test(ans);
+        const isTrue = !isFalse && /(正确|对|√|✓|\btrue\b|\bT\b|是)/i.test(ans);
+        if (!isTrue && !isFalse) return false;
+        let wantTrue = isTrue;
         // 拟人:按配置概率故意答错(真人不会全对)
         if (CONFIG.deliberateErrorRate > 0 && Math.random() < CONFIG.deliberateErrorRate) {
-          const t = wantTrue; wantTrue = wantFalse; wantFalse = t;
+          wantTrue = !wantTrue;
           log('🎭 拟人模式:本题故意答错(配置概率)', 'info');
         }
+        if (setQuizAnswer([wantTrue ? '正确' : '错误'], { ...q, type: '3' }, el, window)) return true;
         const normOpt = (t) => String(t).replace(/^[A-Ha-h][、.．:)\s]+/, '').trim();
-        const nodes = Array.from(el.querySelectorAll('li, label, .option, div, span, a'))
-          .filter((n) => /^(正确|对|√|错误|错|×)$/.test(normOpt(clean(n.textContent))));
+        const nodes = Array.from(el.querySelectorAll('li, label, .answerBg, .option, div, span, a'))
+          .filter((n) => /^(正确|对|√|✓|错误|错|×|✕|✗)$/.test(normOpt(clean(n.textContent))));
         for (const n of nodes) {
           const t = normOpt(clean(n.textContent));
-          const isTrueOpt = /^(正确|对|√)$/.test(t);
-          if ((wantTrue && isTrueOpt) || (wantFalse && !isTrueOpt)) {
-            try { const inp = n.querySelector('input'); if (inp) inp.click(); } catch (e) { /* ignore */ }
-            try { n.click(); } catch (e) { /* ignore */ }
+          const isTrueOpt = /^(正确|对|√|✓)$/.test(t);
+          if ((wantTrue && isTrueOpt) || (!wantTrue && !isTrueOpt)) {
+            return ensureOptionClicked(n);
           }
         }
-        return nodes.length > 0;
+        return false;
       }
       let idx = matchAnswer(answerArr, q.options || []);
       if (!idx.length) return false;
@@ -1183,14 +1355,18 @@
         }
       }
       const lis = Array.from(el.querySelectorAll('li'));
-      if (!lis.length) return false;
-      lis.forEach((li, i) => {
-        if (idx.includes(i)) {
-          try { const inp = li.querySelector('input'); if (inp) inp.click(); } catch (e) { /* ignore */ }
-          try { li.click(); } catch (e) { /* ignore */ }
-        }
-      });
-      return true;
+      if (lis.length) {
+        let clicked = 0;
+        idx.forEach((i) => { if (lis[i] && ensureOptionClicked(lis[i])) clicked++; });
+        if (clicked > 0) return true;
+      }
+      const inputs = Array.from(el.querySelectorAll('input[type=radio], input[type=checkbox]'));
+      if (inputs.length) {
+        let clicked = 0;
+        idx.forEach((i) => { if (inputs[i] && ensureOptionClicked(inputs[i])) clicked++; });
+        if (clicked > 0) return true;
+      }
+      return false;
     } catch (e) { return false; }
   }
 
@@ -1284,7 +1460,7 @@
     try { player.muted(true); } catch (e) { /* ignore */ }
     try { player.playbackRate(CONFIG.speed); } catch (e) { /* ignore */ }
     try { player.play(); } catch (e) { /* ignore */ }
-    log(`▶ 开始播放视频(静音, ${CONFIG.speed}x 原速)`, 'ok');
+    log(`▶ 开始播放视频(静音, ${CONFIG.speed}x)`, 'ok');
     await new Promise((resolve) => {
       let finished = false;
       let timer = null;
@@ -1420,7 +1596,7 @@
       const ok = setQuizAnswer(answers, q, el, win);
       recordQuestion(q, answers);  // 收集测验题进题库
       if (ok) okCount++;
-      log(`第 ${i + 1}/${tasks.length} 题(类型 ${q.type}) ${ok ? '✓ 已作答' : '✗ 无答案'}`, ok ? 'ok' : 'warn');
+      log(`第 ${i + 1}/${tasks.length} 题(类型 ${q.type}) ${ok ? '✓ 已作答' : '✗ 无答案或点击失败'}`, ok ? 'ok' : 'warn');
     }
     const accuracy = tasks.length ? okCount / tasks.length : 0;
     if (CONFIG.autoSubmit && accuracy >= CONFIG.minAccuracy) {
@@ -1464,7 +1640,7 @@
       const ok = setQuizAnswer(answers, q, els[i], window);
       if (ok) okCount++;
       const size = (answers || []).join('').length;
-      log(`第 ${i + 1}/${els.length} 题 ${ok ? `✓ 已作答(回读校验通过, ${size} 字)` : `✗ 写入失败或无可匹配答案(收到 ${size} 字)`}`, ok ? 'ok' : 'warn');
+      log(`第 ${i + 1}/${els.length} 题(类型 ${q.type}) ${ok ? `✓ 已作答(回读校验通过, ${size} 字)` : `✗ 写入失败或无可匹配答案(收到 ${size} 字)`}`, ok ? 'ok' : 'warn');
     }
     log(`作业填写完成(${okCount}/${els.length}),请人工检查后手动提交`);
   }
@@ -1505,18 +1681,23 @@
 
   // 顶层弹题处理(2026 新版弹题直接渲染在顶层 document,选项是 radio)
   async function topLevelQuiz() {
-    const els = Array.from(document.querySelectorAll('.TiMu'));
+    let els = Array.from(document.querySelectorAll('.TiMu'));
+    let workStyle = false;
+    if (!els.length) {
+      els = Array.from(document.querySelectorAll('.questionLi'));
+      workStyle = true;
+    }
     if (els.length) {
       log(`📝 检测到顶层测验(共 ${els.length} 题)`, 'ok');
       let okCount = 0;
       for (let i = 0; i < els.length; i++) {
         await randomSleep(CONFIG.answerIntervalMin, CONFIG.answerIntervalMax);
-        const q = extractQuizQuestion(els[i]);
+        const q = workStyle ? extractWorkQuestion(els[i]) : extractQuizQuestion(els[i]);
         if (!q) continue;
         const answers = await getAnswers(q);
         const ok = setQuizAnswer(answers, q, els[i], window);
         if (ok) okCount++;
-        log(`第 ${i + 1}/${els.length} 题 ${ok ? '✓ 已作答' : '✗ 无答案'}`, ok ? 'ok' : 'warn');
+        log(`第 ${i + 1}/${els.length} 题(类型 ${q.type}) ${ok ? '✓ 已作答' : '✗ 无答案或点击失败'}`, ok ? 'ok' : 'warn');
       }
       log(`顶层测验作答完成(${okCount}/${els.length}),请留意提交按钮`, 'ok');
       return;
